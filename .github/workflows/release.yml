@@ -20,7 +20,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 1
 
       - name: Update module.json version and download URL
