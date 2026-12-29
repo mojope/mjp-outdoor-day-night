@@ -1,0 +1,13 @@
+{
+  "id": "mjp-outdoor-day-night",
+  "title": "Outdoor Day/Night Lighting & Vision",
+  "description": "Adds a per-scene Outdoor toggle that smoothly adjusts scene darkness, sunlight/moonlight color, and outdoor sight range by time of day.",
+  "version": "1.0.0",
+  "compatibility": {
+    "minimum": "14",
+    "verified": "14"
+  },
+  "esmodules": [
+    "scripts/main.js"
+  ]
+}
