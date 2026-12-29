@@ -17,11 +17,16 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 1
+      - name: Download release source
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl --fail --location \
+            --header "Authorization: Bearer ${GITHUB_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
+            "${{ github.api_url }}/repos/${{ github.repository }}/tarball/${{ github.sha }}" \
+            --output source.tar.gz
+          tar -xzf source.tar.gz --strip-components=1
 
       - name: Update module.json version and download URL
         run: |
