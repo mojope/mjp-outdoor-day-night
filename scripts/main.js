@@ -1,23 +1,26 @@
 const MODULE_ID = "mjp-outdoor-day-night";
 const FLAG_OUTDOOR = "isOutdoor";
 const FLAG_MOONLIGHT = "hasMoonlight";
+const SETTING_SCHEDULE = "hourlySchedule";
+const MENU_SCHEDULE = "configureSchedule";
 
 let isApplying = false;
 let wasPitchBlack = false;
 
-const SCHEDULE = [
-  { hour: 0,  darkness: 0.88, color: "#2b436b", moonlightSight: 45 },   // Midnight
-  { hour: 5,  darkness: 0.88, color: "#2b436b", moonlightSight: 45 },   // Late Night
-  { hour: 6,  darkness: 0.50, color: "#c97a53", moonlightSight: 120 },  // Dawn
-  { hour: 8,  darkness: 0.00, color: "#ffffff", moonlightSight: null }, // Full Day (Sun)
-  { hour: 17, darkness: 0.05, color: "#ffdfb3", moonlightSight: null }, // Late Afternoon
-  { hour: 19, darkness: 0.55, color: "#b85d4b", moonlightSight: 120 },  // Dusk
-  { hour: 20, darkness: 0.88, color: "#2b436b", moonlightSight: 45 },   // Night starts
-  { hour: 24, darkness: 0.88, color: "#2b436b", moonlightSight: 45 }    // Midnight wrap
+const KEYFRAMES = [
+  { hour: 0,  darkness: 0.88, color: "#2b436b", moonlightSight: 45 },
+  { hour: 5,  darkness: 0.88, color: "#2b436b", moonlightSight: 45 },
+  { hour: 6,  darkness: 0.50, color: "#c97a53", moonlightSight: 120 },
+  { hour: 8,  darkness: 0.00, color: "#ffffff", moonlightSight: null },
+  { hour: 17, darkness: 0.05, color: "#ffdfb3", moonlightSight: null },
+  { hour: 19, darkness: 0.55, color: "#b85d4b", moonlightSight: 120 },
+  { hour: 20, darkness: 0.88, color: "#2b436b", moonlightSight: 45 },
+  { hour: 24, darkness: 0.88, color: "#2b436b", moonlightSight: 45 }
 ];
 
 function hexToRgb(hex) {
-  const num = parseInt(hex.replace("#", ""), 16);
+  const clean = (hex || "#000000").replace("#", "");
+  const num = parseInt(clean, 16) || 0;
   return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
 }
 
@@ -30,45 +33,98 @@ function lerpColor(hexA, hexB, t) {
   return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
 }
 
-function getLightingForHour(hour, hasMoonlight) {
-  const h = ((hour % 24) + 24) % 24;
-  const noMoonlight = !hasMoonlight;
-
-  for (let i = 0; i < SCHEDULE.length - 1; i++) {
-    const start = SCHEDULE[i];
-    const end = SCHEDULE[i + 1];
-    if (h >= start.hour && h <= end.hour) {
+function interpolateKeyframe(hour) {
+  for (let i = 0; i < KEYFRAMES.length - 1; i++) {
+    const start = KEYFRAMES[i];
+    const end = KEYFRAMES[i + 1];
+    if (hour >= start.hour && hour <= end.hour) {
       const span = end.hour - start.hour || 1;
-      const t = (h - start.hour) / span;
-
-      const isNightSpan = start.darkness >= 0.85 && end.darkness >= 0.85;
-      if (noMoonlight && isNightSpan) {
-        return {
-          darkness: 1,
-          color: "#000000",
-          moonlightSight: 0,
-          isPitchBlackNight: true
-        };
-      }
-
-      const startDark = noMoonlight && start.darkness >= 0.85 ? 1 : start.darkness;
-      const endDark   = noMoonlight && end.darkness >= 0.85 ? 1 : end.darkness;
-      const darkness  = Number((startDark + (endDark - startDark) * t).toFixed(3));
-      const color     = lerpColor(start.color, end.color, t);
-
-      const s1 = noMoonlight && start.darkness >= 0.85 ? 0 : (start.moonlightSight ?? 1000);
-      const s2 = noMoonlight && end.darkness >= 0.85 ? 0 : (end.moonlightSight ?? 1000);
+      const t = (hour - start.hour) / span;
+      const darkness = Number((start.darkness + (end.darkness - start.darkness) * t).toFixed(2));
+      const color = lerpColor(start.color, end.color, t);
+      const s1 = start.moonlightSight ?? 1000;
+      const s2 = end.moonlightSight ?? 1000;
       const sight = Math.round(s1 + (s2 - s1) * t);
-
       return {
+        hour,
         darkness,
         color,
-        moonlightSight: sight >= 950 ? null : sight,
-        isPitchBlackNight: noMoonlight && darkness >= 0.94
+        moonlightSight: sight >= 950 ? "" : sight
       };
     }
   }
-  return { darkness: 0, color: "#ffffff", moonlightSight: null, isPitchBlackNight: false };
+  return { hour, darkness: 0, color: "#ffffff", moonlightSight: "" };
+}
+
+function buildDefaultHourlySchedule() {
+  const rows = [];
+  for (let h = 1; h <= 24; h++) {
+    rows.push(interpolateKeyframe(h));
+  }
+  return rows;
+}
+
+const DEFAULT_HOURLY_SCHEDULE = buildDefaultHourlySchedule();
+
+function getHourlySchedule() {
+  try {
+    const saved = game.settings.get(MODULE_ID, SETTING_SCHEDULE);
+    if (Array.isArray(saved) && saved.length === 24) {
+      return saved.map((row, idx) => ({
+        hour: idx + 1,
+        darkness: Math.min(1, Math.max(0, Number(row.darkness ?? 0))),
+        color: /^#[0-9a-fA-F]{6}$/.test(row.color) ? row.color : "#ffffff",
+        moonlightSight: row.moonlightSight === "" || row.moonlightSight === null || row.moonlightSight === undefined
+          ? null
+          : Math.max(0, Number(row.moonlightSight))
+      }));
+    }
+  } catch (err) {
+    console.warn(`${MODULE_ID} | Failed to read hourly schedule, using default.`, err);
+  }
+  return DEFAULT_HOURLY_SCHEDULE.map(r => ({
+    ...r,
+    moonlightSight: r.moonlightSight === "" ? null : Number(r.moonlightSight)
+  }));
+}
+
+function getLightingForHour(hour, hasMoonlight) {
+  const schedule = getHourlySchedule();
+  const h = ((hour % 24) + 24) % 24;
+  const noMoonlight = !hasMoonlight;
+
+  const lowerHour = Math.floor(h);
+  const upperHour = lowerHour + 1;
+  const t = h - lowerHour;
+
+  const start = lowerHour === 0 ? schedule[23] : schedule[lowerHour - 1];
+  const end = schedule[upperHour - 1];
+
+  const isNightSpan = start.darkness >= 0.85 && end.darkness >= 0.85;
+  if (noMoonlight && isNightSpan) {
+    return {
+      darkness: 1,
+      color: "#000000",
+      moonlightSight: 0,
+      isPitchBlackNight: true
+    };
+  }
+
+  const startDark = noMoonlight && start.darkness >= 0.85 ? 1 : start.darkness;
+  const endDark   = noMoonlight && end.darkness >= 0.85 ? 1 : end.darkness;
+  const darkness  = Number((startDark + (endDark - startDark) * t).toFixed(3));
+  const color     = lerpColor(start.color, end.color, t);
+
+  const s1 = noMoonlight && start.darkness >= 0.85 ? 0 : (start.moonlightSight ?? 1000);
+  const s2 = noMoonlight && end.darkness >= 0.85 ? 0 : (end.moonlightSight ?? 1000);
+  const sight = Math.round(s1 + (s2 - s1) * t);
+
+  return {
+    darkness,
+    color,
+    moonlightSight: sight >= 950 ? null : sight,
+    isPitchBlackNight: noMoonlight && darkness >= 0.94
+  };
 }
 
 function getCurrentHour() {
@@ -179,7 +235,176 @@ async function applyOutdoorLighting(scene) {
   }
 }
 
-// 1. Add "Outdoor Dynamic Day/Night" checkbox to Scene Edit -> Basics tab
+class HourlyScheduleConfig extends foundry.applications.api.ApplicationV2 {
+  static DEFAULT_OPTIONS = {
+    id: `${MODULE_ID}-schedule-config`,
+    tag: "form",
+    window: {
+      title: "MJP Outdoor Day Night — Hourly Schedule (Hours 1–24)",
+      icon: "fa-solid fa-sun",
+      resizable: true
+    },
+    position: {
+      width: 560,
+      height: 680
+    },
+    form: {
+      handler: HourlyScheduleConfig.onSubmit,
+      closeOnSubmit: true
+    },
+    actions: {
+      resetDefault: HourlyScheduleConfig.onResetDefault
+    }
+  };
+
+  async _renderHTML() {
+    const saved = game.settings.get(MODULE_ID, SETTING_SCHEDULE);
+    const rows = Array.isArray(saved) && saved.length === 24 ? saved : DEFAULT_HOURLY_SCHEDULE;
+
+    const tableRows = rows.map((row, i) => {
+      const hour = i + 1;
+      const label = `${String(hour).padStart(2, "0")}:00`;
+      const darkness = row.darkness ?? 0;
+      const color = row.color || "#ffffff";
+      const sight = row.moonlightSight === null || row.moonlightSight === undefined ? "" : row.moonlightSight;
+
+      return `
+        <tr>
+          <td style="padding: 4px 8px; font-weight: bold;">Hour ${hour} (${label})</td>
+          <td style="padding: 4px 8px;">
+            <input type="number" name="darkness_${hour}" value="${darkness}" min="0" max="1" step="0.01" style="width: 75px;">
+          </td>
+          <td style="padding: 4px 8px;">
+            <input type="color" name="color_${hour}" value="${color}" style="width: 60px; height: 26px; padding: 0; border: none;">
+          </td>
+          <td style="padding: 4px 8px;">
+            <input type="number" name="sight_${hour}" value="${sight}" min="0" max="1000" step="5" placeholder="Unlimited" style="width: 95px;">
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    const container = document.createElement("div");
+    container.style.display = "flex";
+    container.style.flexDirection = "column";
+    container.style.height = "100%";
+    container.style.padding = "10px";
+    container.style.gap = "10px";
+
+    container.innerHTML = `
+      <p style="margin: 0; font-size: 12px; opacity: 0.85;">
+        Configure <strong>Darkness</strong> (0.00 = bright day, 1.00 = pitch black), sky <strong>Color</strong>, and <strong>Moonlight Sight</strong> in feet (leave blank for unlimited daytime vision).
+      </p>
+      <div style="overflow-y: auto; flex: 1; border: 1px solid var(--color-border-light-tertiary); border-radius: 4px;">
+        <table style="width: 100%; border-collapse: collapse; text-align: left;">
+          <thead style="position: sticky; top: 0; background: var(--color-bg-header, #222); z-index: 1;">
+            <tr>
+              <th style="padding: 6px 8px;">Hour</th>
+              <th style="padding: 6px 8px;">Darkness (0–1)</th>
+              <th style="padding: 6px 8px;">Color</th>
+              <th style="padding: 6px 8px;">Moonlight Sight (ft)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${tableRows}
+          </tbody>
+        </table>
+      </div>
+      <footer style="display: flex; justify-content: space-between; gap: 8px; padding-top: 6px;">
+        <button type="button" data-action="resetDefault">
+          <i class="fa-solid fa-rotate-left"></i> Reset to Default Schedule
+        </button>
+        <button type="submit">
+          <i class="fa-solid fa-floppy-disk"></i> Save Schedule
+        </button>
+      </footer>
+    `;
+
+    return container;
+  }
+
+  _replaceHTML(result, content) {
+    content.replaceChildren(result);
+  }
+
+  static async onResetDefault() {
+    const fresh = buildDefaultHourlySchedule();
+    await game.settings.set(MODULE_ID, SETTING_SCHEDULE, fresh);
+    ui.notifications.info("MJP Outdoor Day Night: Schedule reset to default.");
+    this.render({ force: true });
+    if (canvas?.scene) await applyOutdoorLighting(canvas.scene);
+  }
+
+  static async onSubmit(_event, _form, formData) {
+    const data = formData.object;
+    const updated = [];
+    for (let h = 1; h <= 24; h++) {
+      const rawDark = parseFloat(data[`darkness_${h}`]);
+      const darkness = Number.isFinite(rawDark) ? Math.min(1, Math.max(0, rawDark)) : 0;
+      const color = data[`color_${h}`] || "#ffffff";
+      const rawSight = data[`sight_${h}`];
+      const moonlightSight = rawSight === "" || rawSight === null || rawSight === undefined
+        ? ""
+        : Math.max(0, Number(rawSight));
+
+      updated.push({ hour: h, darkness, color, moonlightSight });
+    }
+    await game.settings.set(MODULE_ID, SETTING_SCHEDULE, updated);
+    ui.notifications.info("MJP Outdoor Day Night: Hourly schedule saved.");
+    if (canvas?.scene) await applyOutdoorLighting(canvas.scene);
+  }
+}
+
+Hooks.once("init", () => {
+  // Detect actual folder id dynamically so Game Settings always resolves the module title instead of "Unmapped"
+  const activeId = game.modules.get(MODULE_ID)?.id
+    || [...game.modules.values()].find(m => m.title?.includes("Outdoor Day"))?.id
+    || MODULE_ID;
+
+  const mod = game.modules.get(activeId);
+  if (mod) {
+    mod.title = "MJP Outdoor Day Night";
+  }
+
+  game.settings.register(activeId, SETTING_SCHEDULE, {
+    scope: "world",
+    config: false,
+    type: Array,
+    default: DEFAULT_HOURLY_SCHEDULE
+  });
+
+  game.settings.registerMenu(activeId, MENU_SCHEDULE, {
+    name: "Hourly Lighting Schedule (Hours 1–24)",
+    label: "Configure Hours 1–24",
+    hint: "Set Darkness, Color, and Moonlight Sight for every hour from 1 to 24, or reset to the default schedule.",
+    icon: "fa-solid fa-clock",
+    type: HourlyScheduleConfig,
+    restricted: true
+  });
+});
+
+// Replace any lingering "Unmapped" category label in Foundry v14 SettingsConfig UI
+Hooks.on("renderSettingsConfig", (_app, html) => {
+  const root = html instanceof HTMLElement ? html : html[0];
+  if (!root) return;
+
+  const menuBtn = root.querySelector(`[data-key="${MODULE_ID}.${MENU_SCHEDULE}"]`);
+  const section = menuBtn?.closest("section, .tab, .form-group")?.parentElement;
+  if (section) {
+    const heading = section.querySelector("h2, h3, h4, .category-title");
+    if (heading && heading.textContent.trim() === "Unmapped") {
+      heading.textContent = "MJP Outdoor Day Night";
+    }
+  }
+
+  root.querySelectorAll("button, a, span, h2, h3, h4").forEach(el => {
+    if (el.childElementCount === 0 && el.textContent.trim() === "Unmapped") {
+      el.textContent = "MJP Outdoor Day Night";
+    }
+  });
+});
+
+// Add "Outdoor Dynamic Day/Night" checkbox to Scene Edit -> Basics tab
 Hooks.on("renderSceneConfig", (app, html) => {
   const root = html instanceof HTMLElement ? html : html[0];
   if (!root || root.querySelector(`[name="flags.${MODULE_ID}.${FLAG_OUTDOOR}"]`)) return;
@@ -209,7 +434,7 @@ Hooks.on("renderSceneConfig", (app, html) => {
   }
 });
 
-// 2. Add Moonlight button to Lighting Controls
+// Add Moonlight toggle button with active graphical outline & ON/OFF tooltip
 Hooks.on("getSceneControlButtons", (controls) => {
   if (!game.user.isGM) return;
 
@@ -223,18 +448,21 @@ Hooks.on("getSceneControlButtons", (controls) => {
     title: currentMoonlight ? "Moonlight: ON (Click for Pitch-Black Night)" : "Moonlight: OFF (Click for Moonlight)",
     icon: "fa-solid fa-moon",
     order: Object.keys(lighting.tools).length,
-    button: true,
+    toggle: true,
     active: currentMoonlight,
     visible: Boolean(canvas?.scene?.getFlag(MODULE_ID, FLAG_OUTDOOR)),
-    onChange: async () => {
+    onChange: async (_event, active) => {
       if (!canvas?.scene) return;
-      const nextState = !Boolean(canvas.scene.getFlag(MODULE_ID, FLAG_MOONLIGHT));
-      await canvas.scene.setFlag(MODULE_ID, FLAG_MOONLIGHT, nextState);
+      const targetState = typeof active === "boolean"
+        ? active
+        : !Boolean(canvas.scene.getFlag(MODULE_ID, FLAG_MOONLIGHT));
+      if (Boolean(canvas.scene.getFlag(MODULE_ID, FLAG_MOONLIGHT)) !== targetState) {
+        await canvas.scene.setFlag(MODULE_ID, FLAG_MOONLIGHT, targetState);
+      }
     }
   };
 });
 
-// 3. React to time changes, flag changes, canvas load, Indoor regions, and D&D 5.5e sheet vision updates
 Hooks.on("updateWorldTime", async () => {
   if (canvas?.scene) await applyOutdoorLighting(canvas.scene);
 });
@@ -269,3 +497,4 @@ Hooks.on("updateActor", async (actor, changes) => {
     await applyOutdoorLighting(canvas.scene);
   }
 });
+
